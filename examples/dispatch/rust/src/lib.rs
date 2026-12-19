@@ -1,4 +1,5 @@
 //! In-memory FIFO delivery and replay for a single webhook worker.
+use antt_macros::{ensures, fuel, proof, requires, verify};
 use std::collections::VecDeque;
 use vstd::prelude::*;
 
@@ -88,10 +89,8 @@ pub struct Broker {
 }
 
 impl Broker {
-    #[cfg_attr(antt,
-        antt::verify,
-        antt::ensures(view(result) == ([], [], []))
-    )]
+    #[verify]
+    #[ensures(view(result) == ([], [], []))]
     pub fn new() -> (out: Broker)
         ensures state(&out) == empty(), out.balanced(), out.settlements() == 0,
     {
@@ -132,11 +131,9 @@ impl Broker {
         proof { assert(state(self).ready =~= before.ready.push(job)); }
     }
 
-    #[cfg_attr(antt,
-        antt::verify,
-        antt::ensures(Transition(self, command, result, events)),
-        antt::proof(step_law(self, command))
-    )]
+    #[verify]
+    #[ensures(Transition(self, command, result, events))]
+    #[proof(step_law(self, command))]
     pub fn apply(&mut self, command: Command) -> (out: Receipt)
         requires old(self).balanced(),
         ensures
@@ -161,13 +158,11 @@ impl Broker {
         }
     }
 
-    #[cfg_attr(antt,
-        antt::verify,
-        antt::fuel(Succ(commands.len())),
-        antt::requires(commands.len() <= usize::MAX),
-        antt::ensures(BatchLaw(self, commands, result, events)),
-        antt::proof(batch_law(self, commands, h2))
-    )]
+    #[verify]
+    #[fuel(Succ(commands.len()))]
+    #[requires(commands.len() <= usize::MAX)]
+    #[ensures(BatchLaw(self, commands, result, events))]
+    #[proof(batch_law(self, commands, h2))]
     pub fn run(&mut self, commands: &[Command]) -> (out: Vec<Receipt>)
         requires old(self).balanced(),
         ensures

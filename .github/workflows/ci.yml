@@ -17,6 +17,12 @@ jobs:
       - name: Pure IR decoder tests
         run: python3 tests/test_pure.py
 
+      - name: Format check (macros)
+        run: cargo fmt --manifest-path macros/Cargo.toml --check
+
+      - name: Clippy (macros)
+        run: cargo clippy --manifest-path macros/Cargo.toml --all-targets -- -D warnings
+
       - name: Format check (frontend)
         run: cargo fmt --manifest-path frontend/Cargo.toml --check
 

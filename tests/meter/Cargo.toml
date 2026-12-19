@@ -2,5 +2,9 @@
 name = "meter"
 version = "0.1.0"
 edition = "2024"
+
+[dependencies]
+antt-macros = { path = "../../macros" }
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(antt)'] }

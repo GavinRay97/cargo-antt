@@ -1,6 +1,7 @@
 // Only this module can mint a claim or certify a settlement. The ordinary
 // runtime fields of Ticket and Completion are just Job and Receipt.
 use super::*;
+use antt_macros::{consumes, ensures, key, linear, produces, requires, verify};
 #[cfg(verus_keep_ghost)]
 use vstd::resource::Loc;
 use vstd::resource::ghost_var::{GhostVar, GhostVarAuth};
@@ -161,7 +162,8 @@ impl Broker {
 /// must consume this guard with `settle`. Dropping it restores the job at runtime
 /// but does not count as settlement.
 #[must_use = "settle the claimed delivery"]
-#[cfg_attr(antt, antt::linear, antt::key(payload(value)))]
+#[linear]
+#[key(payload(value))]
 pub struct Delivery<'a> {
     live: Option<(&'a mut Broker, Ticket)>,
 }
@@ -188,11 +190,9 @@ impl Broker {
     /// broker.apply(Command::Replay);
     /// delivery.settle(true);
     /// ```
-    #[cfg_attr(antt,
-        antt::verify,
-        antt::produces,
-        antt::ensures(ClaimLaw(self, result, events))
-    )]
+    #[verify]
+    #[produces]
+    #[ensures(ClaimLaw(self, result, events))]
     pub fn claim(&mut self) -> (out: Option<Delivery<'_>>)
         requires old(self).balanced(),
         ensures match out {
@@ -236,12 +236,10 @@ impl<'a> Delivery<'a> {
         State { ready: seq![self.live.unwrap().1.value()] + rest.ready, ..rest }
     }
 
-    #[cfg_attr(antt,
-        antt::verify,
-        antt::consumes,
-        antt::requires(Live(self)),
-        antt::ensures(Settlement(self, ok, result, events))
-    )]
+    #[verify]
+    #[consumes]
+    #[requires(Live(self))]
+    #[ensures(Settlement(self, ok, result, events))]
     pub fn settle(mut self, ok: bool) -> (r: Receipt)
         requires self.valid(),
         ensures
@@ -284,10 +282,8 @@ impl Broker {
 }
 
 impl Drop for Delivery<'_> {
-    #[cfg_attr(antt,
-        antt::verify,
-        antt::ensures(Dropped(self, result, events))
-    )]
+    #[verify]
+    #[ensures(Dropped(self, result, events))]
     fn drop(&mut self)
         opens_invariants none
         no_unwind

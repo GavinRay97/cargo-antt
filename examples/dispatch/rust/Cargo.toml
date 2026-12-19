@@ -11,4 +11,5 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(antt)", "cfg(kani)", "cfg(verus_keep_ghost)"] }
 
 [dependencies]
+antt-macros = { path = "../../../macros" }
 vstd = "=0.0.0-2026-12-13-1030"

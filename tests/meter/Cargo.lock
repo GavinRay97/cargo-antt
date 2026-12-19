@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "antt-macros"
+version = "0.1.0"
+
+[[package]]
 name = "meter"
 version = "0.1.0"
+dependencies = [
+ "antt-macros",
+]

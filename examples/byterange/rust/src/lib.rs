@@ -1,4 +1,5 @@
 //! Convert one HTTP-style byte range into a nonempty file read.
+use antt_macros::{ensures, invariant, verify};
 use std::num::NonZeroU64;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -31,10 +32,8 @@ impl Request {
     }
 
     /// None means no byte was selected, including on an empty file.
-    #[cfg_attr(antt,
-        antt::verify,
-        antt::ensures(Certificate(size, request(self), read_view(result)))
-    )]
+    #[verify]
+    #[ensures(Certificate(size, request(self), read_view(result)))]
     pub fn resolve(self, size: u64) -> Option<Span> {
         let (first, stop) = match self {
             Self::Closed(first, last) => (first, size.min(last.saturating_add(1))),
@@ -47,7 +46,7 @@ impl Request {
 
 /// The private constructor keeps the read within the original file.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(antt, antt::invariant(value.count > 0 && value.first + value.count <= value.size))]
+#[invariant(value.count > 0 && value.first + value.count <= value.size)]
 pub struct Span {
     size: u64,
     first: u64,
@@ -72,10 +71,8 @@ impl Span {
     pub fn count(self) -> NonZeroU64 {
         self.count
     }
-    #[cfg_attr(antt,
-        antt::verify,
-        antt::ensures(result + 1 == self.first + self.count)
-    )]
+    #[verify]
+    #[ensures(result + 1 == self.first + self.count)]
     pub fn last(self) -> u64 {
         self.first + (self.count.get() - 1)
     }

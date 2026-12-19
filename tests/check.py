@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from shutil import copyfile, copytree
+from shutil import copyfile, copytree, ignore_patterns
 from subprocess import PIPE, STDOUT, run
 from tempfile import TemporaryDirectory
 
@@ -73,9 +73,15 @@ def check(original):
     if reference.exists():
         compare_model(original / "target/antt", reference)
     with TemporaryDirectory() as tmp:
-        crate = Path(tmp) / "project/rust"
+        copytree(HERE.parent / "macros", Path(tmp) / "macros", ignore=ignore_patterns("target"))
+        rel = (
+            original.relative_to(HERE.parent)
+            if original.is_relative_to(HERE.parent)
+            else Path("project/rust")
+        )
+        crate = Path(tmp) / rel
         copytree(original / "src", crate / "src")
-        assert not list(crate.rglob("*.antt"))
+        assert not list(Path(tmp).rglob("*.antt"))
         print("Isolated Cargo crate with only Rust sources and manifests")
         for file in ["Cargo.toml", "Cargo.lock"]:
             copyfile(original / file, crate / file)
