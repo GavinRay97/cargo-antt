@@ -1,0 +1,108 @@
+-- The broker is modeled by three ordered lists. A ready job is (webhook ID,
+-- number of the next attempt). A repeated submission is a separate occurrence.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Job : Type 0
+Job = ℕ × ℕ
+
+abbrev pub WithinBudget : ℕ → Type 0
+WithinBudget attempt = (1 ≤ attempt) × (attempt ≤ 3)
+
+abbrev pub State : Type 0
+State = List Job × List ℕ × List ℕ
+
+pub data Command : Type 0 where
+  submit : ℕ → Command
+  work : Bool → Command
+  replay : Command
+
+pub data Receipt : Type 0 where
+  queued : ℕ → Receipt
+  delivered : ℕ → ℕ → Receipt
+  retry : ℕ → ℕ → Receipt
+  parked : ℕ → Receipt
+  restored : ℕ → Receipt
+  idle : Receipt
+  no-dead : Receipt
+
+abbrev pub settle : State → Job → Bool → State × Receipt
+settle s j true = ((s.0, s.1, s.2 ++ [ j.0 ]), delivered j.0 j.1)
+settle s j false = cond (ltb j.1 3)
+  ((s.0 ++ [ (j.0, j.1 + 1) ], s.1, s.2), retry j.0 j.1)
+  ((s.0, s.1 ++ [ j.0 ], s.2), parked j.0)
+
+abbrev pub dispatch : State → Bool → Option Job → State × Receipt
+dispatch s ok none = (s, idle)
+dispatch s ok (some j) = settle s j ok
+
+abbrev pub restore : State → Option ℕ → State × Receipt
+restore s none = (s, no-dead)
+restore s (some id) = ((s.0 ++ [ (id, 1) ], s.1, s.2), restored id)
+
+abbrev pub step : State → Command → State × Receipt
+step s (submit id) = ((s.0 ++ [ (id, 1) ], s.1, s.2), queued id)
+step s (work ok) = dispatch (drop 1 s.0, s.1, s.2) ok (get_elem? s.0 0)
+step s replay = restore (s.0, drop 1 s.1, s.2) (get_elem? s.1 0)
+
+-- The history parameter makes the loop invariant an equality of complete runs.
+abbrev pub run : State → List Receipt → List Command → State × List Receipt
+run s history [] = (s, history)
+run s history (c ∷ cs) = run (step s c).0 (history ++ [ (step s c).1 ]) cs
+
+-- Independent accounting for one arbitrary ID, even if it occurs several times.
+abbrev pub hit : ℕ → ℕ → ℕ
+hit id x = cond (eqb id x) 1 0
+
+abbrev pub waiting : ℕ → List Job → ℕ
+waiting id [] = 0
+waiting id (j ∷ js) = hit id j.0 + waiting id js
+
+abbrev pub occurrences : ℕ → List ℕ → ℕ
+occurrences id [] = 0
+occurrences id (x ∷ xs) = hit id x + occurrences id xs
+
+abbrev pub count : ℕ → State → ℕ
+count id s = waiting id s.0 + occurrences id s.1 + occurrences id s.2
+
+abbrev pub added : ℕ → Command → ℕ
+added id (submit x) = hit id x
+added id (work _) = 0
+added id replay = 0
+
+abbrev pub submissions : ℕ → List Command → ℕ
+submissions id [] = 0
+submissions id (c ∷ cs) = added id c + submissions id cs
+
+pub waiting-snoc : (id : ℕ) (js : List Job) (j : Job) →
+  waiting id (js ++ [ j ]) ≡ waiting id js + hit id j.0
+waiting-snoc id [] j = omega
+waiting-snoc id (x ∷ xs) j = omega (waiting-snoc id xs j)
+
+pub occurrences-snoc : (id : ℕ) (xs : List ℕ) (x : ℕ) →
+  occurrences id (xs ++ [ x ]) ≡ occurrences id xs + hit id x
+occurrences-snoc id [] x = omega
+occurrences-snoc id (y ∷ ys) x = omega (occurrences-snoc id ys x)
+
+pub step-count : (id : ℕ) (s : State) (c : Command) →
+  count id (step s c).0 ≡ count id s + added id c
+step-count id (r, d, a) (submit x) = omega (waiting-snoc id r (x, 1))
+step-count id ([], d, a) (work ok) = omega
+step-count id (j ∷ js, d, a) (work true) = omega (occurrences-snoc id a j.0)
+step-count id (j ∷ js, d, a) (work false) = grind (waiting-snoc id js (j.0, j.1 + 1), occurrences-snoc id d j.0)
+step-count id (r, [], a) replay = omega
+step-count id (r, x ∷ xs, a) replay = omega (waiting-snoc id r (x, 1))
+
+abbrev pub Conserves : State → List Command → State → Type 0
+Conserves before cs after = (id : ℕ) → count id after ≡ count id before + submissions id cs
+
+pub run-count : (s : State) (history : List Receipt) (cs : List Command) →
+  Conserves s cs (run s history cs).0
+run-count s history [] id = omega
+run-count s history (c ∷ cs) id =
+  omega (step-count id s c, run-count (step s c).0 (history ++ [ (step s c).1 ]) cs id)

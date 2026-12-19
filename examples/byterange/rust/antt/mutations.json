@@ -1,0 +1,7 @@
+[
+ ["exclusive end", "lib.rs", "last.saturating_add(1)", "last", "to-plan"],
+ ["endpoint overflow", "lib.rs", "last.saturating_add(1)", "last + 1", "to-plan"],
+ ["wrong inclusive endpoint", "lib.rs", "self.count.get() - 1", "self.count.get() - 0", "contract-r-Span-last"],
+ ["wrong model", "verification/model.rs", "i <= b,", "i < b,", "plan-correct"],
+ ["invalid proof", "verification/model.rs", "Opened(a), a, n, omega()", "Opened(a), a, n, refl()", "plan-correct"]
+]

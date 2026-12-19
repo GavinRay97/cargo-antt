@@ -1,0 +1,7 @@
+/.tools/
+/results/
+target/
+__pycache__/
+.ruff_cache/
+*.log
+**/antt/checked/

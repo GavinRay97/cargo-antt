@@ -1,0 +1,11 @@
+[package]
+name = "byterange"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(antt)'] }

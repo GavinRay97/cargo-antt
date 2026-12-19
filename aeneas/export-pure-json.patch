@@ -1,0 +1,488 @@
+diff --git a/documentation/pure-json.md b/documentation/pure-json.md
+new file mode 100644
+index 0000000..2f21f56
+--- /dev/null
++++ b/documentation/pure-json.md
+@@ -0,0 +1,73 @@
++# Experimental Pure JSON export
++
++Use `aeneas -backend lean -emit-pure-json ir.json -dest out example.llbc`.
++The compiler writes the selected backend's ordinary files. After successful
++extraction it also writes a projection of the typed Pure declarations returned
++by `translate_crate_to_pure`. Normalization depends on the backend and flags.
++The export does not require a new backend or any downstream dependency.
++
++Use a fresh .json path in an existing directory. The compiler writes a temporary
++file in that directory and renames it on success. Check the exit code. A failed
++translation can leave an **older** file at the requested path. Borrow checking
++alone does not produce Pure IR. When combining with Lean's `-emit-json`, reserve
++the name translation.json for Lean metadata. Source paths can be absolute.
++
++## Version 1
++
++This is a revision-pinned projection for consumers of functions and data types.
++It omits global, trait and implementation declarations, metadata contents,
++generic parameter names, binder annotations and implicit argument flags.
++It cannot round-trip an entire crate. Reject unsupported nodes in any part
++of the program whose meaning the consumer needs. External signatures can
++contain unsupported nodes even when a call has a concrete type.
++
++The top-level object has format `aeneas.pure`, integer version 1, backend
++(display name), types and functions (arrays). Reject unknown versions.
++Declarations have these common fields.
++
++- id is a decimal string from LLBC. Function IDs may have a .loopN or .bodyN
++  suffix. Type and function IDs have separate namespaces.
++- name is a display path. local is a boolean. span is [file, [line, col],
++  [line, col]] using the primary Charon source location.
++- params is [type count, const count, trait clause count].
++
++A type declaration adds kind, one of ["struct", fields], ["enum", variants]
++or ["opaque"]. A field is [name or null, type], a variant is [name, fields].
++A function adds args (types), out (type) and body, either null for an opaque
++function or [input patterns, expression]. Generated loop functions and
++backward functions embedded in returned values are included.
++
++The following grammar uses unquoted tags for JSON strings, * for repeated
++elements and ? for a nullable slot. Every expression carries its type.
++Indices and variant IDs are JSON integers. Decimal literals retain their
++type suffix, e.g. "7u32". Variable references use Pure's de Bruijn scope
++and index within that binder group. Flatten left-nested applications to
++recover successive arguments. A true let flag denotes monadic binding.
++
++    type = primitive | [type-id, type*] | [arrow, type, type] | [never]
++    type-id = decimal-id | tuple | result | loop_result | slice | sum |
++              error | fuel | array | str | unsupported_raw_ptr
++    pattern = [bind, name?] | [ignore] | [constant, literal] |
++              [pattern, type, variant-id?, [pattern*]]
++    expression = [type, term]
++    term = [var, scope, index] | [lit, literal] | [app, expression, expression] |
++           [lambda, pattern, expression] | [let, bool, pattern, expression, expression] |
++           [record, type-id, expression?, [[field-index, expression]*]] |
++           [if, expression, expression, expression] |
++           [match, expression, [[pattern, expression]*]] | [meta, expression] |
++           [call, function-id, [type*], [trait-argument*]] |
++           [ctor, type-id, variant-id?] | [proj, type-id, field-index] | [loop] |
++           [builtin, return | to_result | slice_index] | [unary, [not]] |
++           [binary, [eq | ne | lt | le | gt | ge, type]] |
++           [binary, [add | sub | mul | div | rem, integer-type, panic | wrap | ub]]
++    trait-argument = [impl, impl-id, [type*], trait-decl-id, [type*]]
++
++Types, patterns, trait arguments and terms may instead be
++`["unsupported", reason]`. This includes type variables, unresolved traits,
++const arguments and operations outside this projection. Qualifier types
++are instantiated. Only direct calls separately expose type and trait
++arguments. Diagnostic reasons and display paths are not discriminants.
++
++Run `python3 tests/pure_json.py charon/bin/charon bin/aeneas` for the CLI
++regression test. It exercises mutation, a returned mutable loan, loop helpers,
++unsupported syntax, normal backend output and error handling.
+diff --git a/src/Main.ml b/src/Main.ml
+index fb44705..add97c4 100644
+--- a/src/Main.ml
++++ b/src/Main.ml
+@@ -65,6 +65,7 @@ let () =
+   let start_time = Unix.gettimeofday () in
+ 
+   (* Read the command line arguments *)
++  let pure_json = ref None in
+   let dest_dir = ref "" in
+ 
+   (* Print the imported llbc *)
+@@ -144,6 +145,10 @@ let () =
+       ( "-emit-json",
+         Arg.Set emit_json,
+         " Emit a translation.json file alongside the Lean files (Lean only)" );
++      ( "-emit-pure-json",
++        Arg.String (fun path -> pure_json := Some path),
++        " FILE.json Export the experimental typed Pure IR alongside normal \
++         output" );
+       ("-print-llbc", Arg.Set print_llbc, " Print the imported LLBC");
+       ( "-abort-on-error",
+         Arg.Set fail_hard,
+@@ -575,6 +580,17 @@ let () =
+         print_string usage;
+         exit 1
+   in
++  Option.iter
++    (fun path ->
++      if !borrow_check then
++        fail_with_error
++          "Options -borrow-check and -emit-pure-json are not compatible";
++      if !emit_json && Filename.basename path = "translation.json" then
++        fail_with_error
++          "Use a different filename from -emit-json's translation.json";
++      if not (Filename.check_suffix path ".json") then
++        fail_with_error "-emit-pure-json expects a .json path")
++    !pure_json;
+   (* Check the destination directory *)
+   let dest_dir =
+     if !dest_dir = "" then Filename.dirname filename else !dest_dir
+@@ -760,10 +776,15 @@ let () =
+ 
+       (* Translate or borrow-check the crate *)
+       let extracted_opaque = ref false in
++      let write_pure path ctx crate =
++        try PureJson.write path ctx crate
++        with Sys_error message -> fail_with_error message
++      in
+       if !borrow_check then Aeneas.BorrowCheck.borrow_check_crate m marked_ids
+       else
+-        Aeneas.Translate.translate_crate filename dest_dir !Config.subdir m
+-          extracted_opaque marked_ids;
++        Aeneas.Translate.translate_crate
++          ?on_pure:(Option.map write_pure !pure_json)
++          filename dest_dir !Config.subdir m extracted_opaque marked_ids;
+ 
+       let has_errors =
+         if !Errors.error_list <> [] then true
+diff --git a/src/Translate.ml b/src/Translate.ml
+index d6ec22d..56aca37 100644
+--- a/src/Translate.ml
++++ b/src/Translate.ml
+@@ -2208,9 +2208,9 @@ let extract_translated_crate (filename : string) (dest_dir : string)
+         log#linfo (lazy ("Generated: " ^ filename)))
+ 
+ (** Translate a crate and write the synthesized code to an output file. *)
+-let translate_crate (filename : string) (dest_dir : string)
+-    (subdir : string option) (crate : crate) (extracted_opaque : bool ref)
+-    (marked_ids : marked_ids) : unit =
++let translate_crate ?(on_pure = fun _ _ -> ()) (filename : string)
++    (dest_dir : string) (subdir : string option) (crate : crate)
++    (extracted_opaque : bool ref) (marked_ids : marked_ids) : unit =
+   [%ltrace
+     "- filename: " ^ filename ^ "\n- dest_dir: " ^ dest_dir ^ "\n- subdir: "
+     ^ Print.option_to_string (fun x -> x) subdir];
+@@ -2219,4 +2219,5 @@ let translate_crate (filename : string) (dest_dir : string)
+   let trans_ctx, trans_crate = translate_crate_to_pure crate marked_ids in
+ 
+   extract_translated_crate filename dest_dir subdir crate trans_ctx trans_crate
+-    extracted_opaque
++    extracted_opaque;
++  if !Errors.error_list = [] then on_pure trans_ctx trans_crate
+diff --git a/src/dune b/src/dune
+index 250291b..26f3167 100644
+--- a/src/dune
++++ b/src/dune
+@@ -97,6 +97,7 @@
+   PrintSymbolicAst
+   ProgressBar
+   Pure
++  PureJson
+   PureErrors
+   PureMicroPasses
+   PureMicroPassesAnnots
+diff --git a/src/pure/PureJson.ml b/src/pure/PureJson.ml
+new file mode 100644
+index 0000000..8d90a7f
+--- /dev/null
++++ b/src/pure/PureJson.ml
+@@ -0,0 +1,242 @@
++(** Experimental, versioned projection of the final Pure declarations.
++    Unsupported syntax is explicit so consumers can reject it. *)
++open TranslateCore
++
++open Pure
++
++type json = Yojson.Safe.t
++
++let s x : json = `String x
++let n x : json = `Int x
++let arr xs : json = `List xs
++let vec f xs = arr (List.map f xs)
++
++let opt f = function
++  | None -> `Null
++  | Some x -> f x
++
++let node name args = arr (s name :: args)
++
++let fid id loop =
++  let suffix =
++    match loop with
++    | None -> ""
++    | Some (i, b) -> (if b then ".body" else ".loop") ^ LoopId.to_string i
++  in
++  s (FunDeclId.to_string id ^ suffix)
++
++let tid = function
++  | TAdtId id -> s (TypeDeclId.to_string id)
++  | TTuple -> s "tuple"
++  | TBuiltin b ->
++      s
++        (match b with
++        | TResult -> "result"
++        | TLoopResult -> "loop_result"
++        | TSlice -> "slice"
++        | TSum -> "sum"
++        | TError -> "error"
++        | TFuel -> "fuel"
++        | TArray -> "array"
++        | TStr -> "str"
++        | TRawPtr _ -> "unsupported_raw_ptr")
++
++let rec ty = function
++  | TLiteral l -> s (PrintPure.literal_type_to_string l)
++  | TArrow (a, b) -> node "arrow" [ ty a; ty b ]
++  | TNever -> node "never" []
++  | TAdt (_, g) when g.const_generics <> [] || g.trait_refs <> [] ->
++      node "unsupported" [ s "const or trait arguments" ]
++  | TAdt (id, g) -> arr (tid id :: List.map ty g.types)
++  | TVar _ -> node "unsupported" [ s "type variable" ]
++  | TTraitType _ -> node "unsupported" [ s "associated type" ]
++  | TDynTrait _ -> node "unsupported" [ s "dynamic trait" ]
++  | TError -> node "unsupported" [ s "error type" ]
++
++let lit c = s (PrintPure.literal_to_string c)
++let variant = opt (fun v -> n (VariantId.to_int v))
++
++let rec pat (p : tpat) =
++  match p.pat with
++  | PBound (v, _) -> node "bind" [ opt s v.basename ]
++  | PIgnored -> node "ignore" []
++  | PConstant v -> node "constant" [ lit v ]
++  | PAdt a -> node "pattern" [ ty p.ty; variant a.variant_id; vec pat a.fields ]
++  | POpen _ -> node "unsupported" [ s "open pattern" ]
++
++let binary b =
++  let cmp name t = node "binary" [ node name [ ty t ] ] in
++  let arithmetic name mode t =
++    let mode =
++      match mode with
++      | E.OPanic -> "panic"
++      | OUB -> "ub"
++      | OWrap -> "wrap"
++    in
++    node "binary"
++      [ node name [ s (PrintPure.integer_type_to_string t); s mode ] ]
++  in
++  match b with
++  | Eq t -> cmp "eq" t
++  | Ne t -> cmp "ne" t
++  | Lt t -> cmp "lt" (TLiteral t)
++  | Le t -> cmp "le" (TLiteral t)
++  | Gt t -> cmp "gt" (TLiteral t)
++  | Ge t -> cmp "ge" (TLiteral t)
++  | Add (m, t) -> arithmetic "add" m t
++  | Sub (m, t) -> arithmetic "sub" m t
++  | Mul (m, t) -> arithmetic "mul" m t
++  | Div (m, t) -> arithmetic "div" m t
++  | Rem (m, t) -> arithmetic "rem" m t
++  | _ -> node "unsupported" [ s "binary operator" ]
++
++let trait_arg (r : trait_ref) =
++  let decl = r.trait_decl_ref in
++  let plain (g : generic_args) = g.const_generics = [] && g.trait_refs = [] in
++  match r.trait_id with
++  | TraitImpl (id, g) when plain g && plain decl.decl_generics ->
++      node "impl"
++        [
++          s (TraitImplId.to_string id);
++          vec ty g.types;
++          s (TraitDeclId.to_string decl.trait_decl_id);
++          vec ty decl.decl_generics.types;
++        ]
++  | _ -> node "unsupported" [ s "trait argument" ]
++
++let qual (q : qualif) =
++  if q.generics.const_generics <> [] then
++    node "unsupported" [ s "const or trait arguments" ]
++  else
++    match q.id with
++    | FunOrOp (Fun (FromLlbc (FunId id, loop))) ->
++        node "call"
++          [
++            fid id loop;
++            vec ty q.generics.types;
++            vec trait_arg q.generics.trait_refs;
++          ]
++    | _ when q.generics.trait_refs <> [] ->
++        node "unsupported" [ s "trait arguments" ]
++    | FunOrOp (Fun (Pure Return)) -> node "builtin" [ s "return" ]
++    | FunOrOp (Fun (Pure ToResult)) -> node "builtin" [ s "to_result" ]
++    | FunOrOp (Fun (Pure (IndexAtIndex Slice))) ->
++        node "builtin" [ s "slice_index" ]
++    | FunOrOp (Binop b) -> binary b
++    | FunOrOp (Unop (Not None)) -> node "unary" [ node "not" [] ]
++    | AdtCons a -> node "ctor" [ tid a.adt_id; variant a.variant_id ]
++    | Proj p -> node "proj" [ tid p.adt_id; n (FieldId.to_int p.field_id) ]
++    | LoopOp -> node "loop" []
++    | _ -> node "unsupported" [ s "qualifier" ]
++
++let rec expr (x : texpr) =
++  let e =
++    match x.e with
++    | BVar v -> node "var" [ n v.scope; n (BVarId.to_int v.id) ]
++    | Const c -> node "lit" [ lit c ]
++    | Qualif q -> qual q
++    | App (f, a) -> node "app" [ expr f; expr a ]
++    | Lambda (p, r) -> node "lambda" [ pat p; expr r ]
++    | Let (m, p, v, r) -> node "let" [ `Bool m; pat p; expr v; expr r ]
++    | StructUpdate a ->
++        node "record"
++          [
++            tid a.struct_id;
++            opt expr a.init;
++            vec (fun (i, v) -> arr [ n (FieldId.to_int i); expr v ]) a.updates;
++          ]
++    | Switch (v, If (a, b)) -> node "if" [ expr v; expr a; expr b ]
++    | Switch (v, Match bs) ->
++        node "match"
++          [
++            expr v;
++            vec (fun (b : match_branch) -> arr [ pat b.pat; expr b.branch ]) bs;
++          ]
++    | Meta (_, v) -> node "meta" [ expr v ]
++    | _ -> node "unsupported" [ s "unexpected expression in final Pure AST" ]
++  in
++  arr [ ty x.ty; e ]
++
++let fields fs =
++  vec (fun (f : field) -> arr [ opt s f.field_name; ty f.field_ty ]) fs
++
++let span (loc : Meta.span_data) =
++  let file =
++    match loc.file.name with
++    | Virtual s | Local s | NotReal s -> s
++  in
++  let pos (l : Meta.loc) = arr [ n l.line; n l.col ] in
++  arr [ s file; pos loc.beg_loc; pos loc.end_loc ]
++
++let params (g : generic_params) =
++  arr
++    [
++      n (List.length g.types);
++      n (List.length g.const_generics);
++      n (List.length g.trait_clauses);
++    ]
++
++let export ctx (c : Translate.translated_crate) : json =
++  let decl (d : type_decl) =
++    let kind =
++      match d.kind with
++      | Struct fs -> node "struct" [ fields fs ]
++      | Enum vs ->
++          node "enum"
++            [
++              vec
++                (fun (v : variant) -> arr [ s v.variant_name; fields v.fields ])
++                vs;
++            ]
++      | Opaque -> node "opaque" []
++    in
++    `Assoc
++      [
++        ("id", s (TypeDeclId.to_string d.def_id));
++        ("name", s (name_to_string ctx d.item_meta.name));
++        ("local", `Bool d.item_meta.is_local);
++        ("span", span d.item_meta.span.data);
++        ("params", params d.generics);
++        ("kind", kind);
++      ]
++  in
++  let fn (d : fun_decl) =
++    `Assoc
++      [
++        ("id", fid d.def_id d.loop_id);
++        ("name", s (name_to_string ctx d.item_meta.name));
++        ("local", `Bool d.item_meta.is_local);
++        ("span", span d.item_meta.span.data);
++        ("params", params d.signature.generics);
++        ("args", vec ty d.signature.inputs);
++        ("out", ty d.signature.output);
++        ( "body",
++          opt
++            (fun (b : fun_body) -> arr [ vec pat b.inputs; expr b.body ])
++            d.body );
++      ]
++  in
++  let fs =
++    List.concat_map (fun d -> d.bodies @ d.loops @ [ d.f ]) c.fun_decls
++  in
++  `Assoc
++    [
++      ("format", s "aeneas.pure");
++      ("version", n 1);
++      ("backend", s (Config.backend_name ()));
++      ("types", vec decl c.type_decls);
++      ("functions", vec fn fs);
++    ]
++
++let write path ctx crate =
++  let tmp, out =
++    Filename.open_temp_file ~temp_dir:(Filename.dirname path) ".pure-" ".tmp"
++  in
++  Fun.protect
++    ~finally:(fun () ->
++      close_out_noerr out;
++      if Sys.file_exists tmp then Sys.remove tmp)
++    (fun () ->
++      Yojson.Safe.to_channel out (export ctx crate);
++      close_out out;
++      Sys.rename tmp path)
+diff --git a/tests/pure_json.py b/tests/pure_json.py
+new file mode 100644
+index 0000000..766a355
+--- /dev/null
++++ b/tests/pure_json.py
+@@ -0,0 +1,60 @@
++"""Standalone smoke test. Pass the Charon and Aeneas executable paths."""
++
++import json
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++charon, aeneas = (Path(arg).resolve() for arg in sys.argv[1:])
++
++
++def run(*args, success=True):
++    proc = subprocess.run(args, cwd=tmp, capture_output=True, text=True)
++    if (proc.returncode == 0) != success:
++        raise RuntimeError(f"{args}\n{proc.stdout}\n{proc.stderr}")
++
++
++with tempfile.TemporaryDirectory() as tmp:
++    root = Path(tmp)
++    (root / "sample.rs").write_text("""
++pub struct State { pub count: u32 }
++pub fn increment(s: &mut State) { s.count += 1; }
++pub fn borrow(s: &mut State) -> &mut u32 { &mut s.count }
++pub fn advance(s: &mut State, mut n: u32) {
++    while n > 0 { increment(s); n -= 1; }
++}
++pub fn shift(x: u32) -> u32 { x ^ 7 }
++""")
++    run(charon, "rustc", "--preset=aeneas", "--sysroot", "default",
++        "--dest-file", "sample.llbc", "--", "--crate-type=lib", "sample.rs")
++    sidecar = root / "pure.json"
++    for dest in ("plain", "export"):
++        (root / dest).mkdir()
++        args = [] if dest == "plain" else ["-emit-pure-json", sidecar]
++        run(aeneas, "-backend", "lean", "-dest", dest, *args, "sample.llbc")
++        assert sidecar.exists() == bool(args)
++
++    def files(directory):
++        return {p.relative_to(directory): p.read_bytes()
++                for p in directory.rglob("*") if p.is_file()}
++
++    assert files(root / "plain") == files(root / "export") != {}
++    doc = json.loads(sidecar.read_text())
++    assert (doc["format"], doc["version"], doc["backend"]) == ("aeneas.pure", 1, "Lean")
++    functions = doc["functions"]
++    assert len(set(f["id"] for f in functions)) == len(functions)
++    assert any(".loop" in f["id"] for f in functions)
++    local = {f["name"].split("::")[-1]: f for f in functions if f["local"]}
++    assert '"arrow"' in json.dumps(local["borrow"]["out"])
++    assert '["add", "u32", "panic"]' in json.dumps(local["increment"]["body"])
++    assert '"unsupported"' in json.dumps(local["shift"]["body"])
++    assert any(t["kind"][0] == "struct" for t in doc["types"])
++    for args in (["-borrow-check", "-emit-pure-json", "bad.json"],
++                 ["-backend", "lean", "-emit-pure-json", "sample.llbc"],
++                 ["-backend", "lean", "-emit-pure-json", "missing/bad.json"],
++                 ["-backend", "lean", "-emit-json", "-emit-pure-json", "translation.json"]):
++        run(aeneas, *args, "sample.llbc", success=False)
++    assert not (root / "bad.json").exists()
++    assert not list(root.glob(".pure-*.tmp"))
++    print("Pure JSON smoke test passed")

@@ -1,0 +1,103 @@
+from Prim.Native.Nat use ℕ, zero, suc, min, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, leb, eqb
+from std.Logic use ◌↔◌
+from native.List use length-drop, drop-drop, length, drop, get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use subst, refl, ap, sym, ◌∙◌, ◌≡◌
+
+pub data Action : Type 0 where
+  acquire : List ℕ → Action
+  release : List ℕ → Action
+
+pub data Out (A : Type 0) : Type 0 where
+  success : A → List Action → Out A
+  bad : Out A
+
+abbrev pub good : {A : Type 0} → A → Out A
+good a = success a []
+
+abbrev pub before : {A : Type 0} → List Action → Out A → Out A
+before [] out = out
+before (e ∷ es) bad = bad
+before (e ∷ es) (success x fs) = success x (e ∷ (es ++ fs))
+
+abbrev pub chain : {A B : Type 0} → Out A → (A → Out B) → Out B
+chain bad f = bad
+chain (success x events) f = before events (f x)
+
+abbrev pub post : {A : Type 0} → Out A → (A → List Action → Type 0) → Type 0
+post bad p = ⊥
+post (success x es) p = p x es
+
+abbrev pub onSome : {A : Type 0} → (A → List ℕ) → Option A → List Action
+onSome key none = []
+onSome key (some x) = [ acquire (key x) ]
+
+abbrev pub recordEvent : {A : Type 0} → Out A → (A → List Action) → Out A
+recordEvent out event = chain out (λ x. success x (event x))
+
+abbrev pub valid-option : {A : Type 0} → (A → Type 0) → Option A → Type 0
+valid-option inv none = zero ≡ zero
+valid-option inv (some x) = inv x
+
+abbrev pub pass : {A B : Type 0} → A → (A → B) → B
+pass x f = f x
+
+abbrev pub add-checked : ℕ → ℕ → ℕ → Out ℕ
+add-checked limit a b = cond (leb (a + b) limit) (good (a + b)) bad
+
+abbrev pub sub-checked : ℕ → ℕ → Out ℕ
+sub-checked a b = cond (leb b a) (good (a - b)) bad
+
+abbrev pub checked-sub : ℕ → ℕ → Option ℕ
+checked-sub a b = cond (leb b a) (some (a - b)) none
+
+abbrev pub nonzero : ℕ → Out (Option ℕ)
+nonzero x = good (cond (ltb 0 x) (some x) none)
+
+abbrev pub front : {A : Type 0} → List A → Out (Option A × List A)
+front [] = good (none, [])
+front (x ∷ xs) = good (some x, xs)
+
+abbrev pub append : {A : Type 0} → List A → A → Out (List A)
+append xs x = good (xs ++ [ x ])
+
+abbrev pub unSome : {A : Type 0} → Option A → Out A
+unSome none = bad
+unSome (some x) = good x
+
+abbrev pub takeOpt : {A : Type 0} → Option A → Option A × Option A
+takeOpt o = (o, none)
+
+-- For an Option containing a loan, take transfers the original payload.
+-- Ending the loan returns the payload written through the moved-out value.
+abbrev pub takeLoan : {A : Type 0} → Option A →
+  Option A × Option A × (Option A → Option A → Option A)
+takeLoan o = (o, none, λ replacement original. original)
+
+abbrev pub unwrapPair : {A B : Type 0} → Option (A × B) →
+  Out ((A × B) × (A → Option (A × B)))
+unwrapPair none = bad
+unwrapPair (some p) = good (p, λ updated. some (updated, p.1))
+
+pub data Flow (A B : Type 0) : Type 0 where
+  again : A → Flow A B
+  finish : B → Flow A B
+
+abbrev pub indexOf : {A : Type 0} → List A → ℕ → Out A
+indexOf xs i = unSome (get_elem? xs i)
+
+-- Exhausting fuel is failure. A successful postcondition must exhibit
+-- sufficient fuel, ruling out divergence as well as modeled runtime errors.
+abbrev pub repeat : {A B : Type 0} → ℕ → (A → Out (Flow A B)) → A → Out B
+repeat zero f x = bad
+repeat (suc n) f x = chain (f x) (λ step. elim step [ again y ↦ repeat n f y | finish z ↦ good z ])
+
+pub data UnitR : Type 0 where
+  unitR : UnitR
+
+abbrev pub tryOpt : {A : Type 0} → Option A → Out (Flow A (Option UnitR))
+tryOpt none = good (finish none)
+tryOpt (some x) = good (again x)

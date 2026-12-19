@@ -1,0 +1,52 @@
+-- The mathematical model has no machine-word ceiling.
+from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use cond
+from std.Logic use ◌↔◌
+from std.Option use Option, none as None, some as Some
+from std.Path use ◌≡◌
+
+pub data Request : Type 0 where
+  closed : ℕ → ℕ → Request
+  opened : ℕ → Request
+  suffix : ℕ → Request
+
+-- Which individual bytes should be read? The suffix test counts backwards
+-- from the end, independently of the subtraction in the implementation.
+abbrev pub Requested : ℕ → Request → ℕ → Type 0
+Requested n (closed a b) i = (i < n) × (a ≤ i) × (i ≤ b)
+Requested n (opened a) i = (i < n) × (a ≤ i)
+Requested n (suffix k) i = (i < n) × (n ≤ i + k)
+
+abbrev pub Fits : ℕ → ℕ → ℕ → Type 0
+Fits n a b = (a < b) × (b ≤ n)
+
+-- The model of a Span is (file size, first byte, exclusive stop).
+abbrev pub Span : Type 0
+Span = ℕ × ℕ × ℕ
+
+-- The result determines which proof has to be supplied.
+abbrev pub Certificate : ℕ → Request → Option Span → Type 0
+Certificate n q None = (i : ℕ) → Requested n q i → ⊥
+Certificate n q (Some s) =
+  (s.0 ≡ n) × Fits n s.1 s.2 ×
+  ((i : ℕ) → ((s.1 ≤ i) × (i < s.2)) ↔ Requested n q i)
+
+abbrev pub interval : ℕ → ℕ → ℕ → Option Span
+interval n a b = cond (ltb a b) (Some (n, a, b)) None
+
+abbrev pub plan : ℕ → Request → Option Span
+plan n (closed a b) = interval n a (min n (b + 1))
+plan n (opened a) = interval n a n
+plan n (suffix k) = interval n (n - k) n
+
+-- The same argument discharges the empty and nonempty cases of all three forms.
+pub interval-correct : (n : ℕ) (q : Request) (a b : ℕ) → b ≤ n →
+  ((i : ℕ) → ((a ≤ i) × (i < b)) ↔ Requested n q i) →
+  Certificate n q (interval n a b)
+interval-correct n q a b bound exact = grind
+
+pub plan-correct : (n : ℕ) (q : Request) → Certificate n q (plan n q)
+plan-correct n (closed a b) = interval-correct n (closed a b) a (min n (b + 1)) omega (λ i. grind)
+plan-correct n (opened a) = interval-correct n (opened a) a n omega (λ i. grind)
+plan-correct n (suffix k) = interval-correct n (suffix k) (n - k) n omega (λ i. grind)

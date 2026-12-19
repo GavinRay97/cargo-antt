@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Check contract roots of a Cargo library using pinned Charon, Aeneas and AnTT."""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "backend"))
+from contracts import attributes, contracts, invariants
+from emitter import Emitter, Unsupported, need
+from ownership import check_ownership
+
+from pure import read_pure
+from toolchain import AENEAS, ANTT, CHARON, LIB
+
+
+def run(cmd, cwd, env=None, stdin=None):
+    r = subprocess.run(
+        cmd,
+        cwd=cwd,
+        input=stdin,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if stdin is not None else subprocess.STDOUT,
+        check=False,
+        text=True,
+    )
+    if r.returncode:
+        print((r.stdout + (r.stderr or ""))[-12000:], file=sys.stderr)
+        raise Unsupported(f"{Path(cmd[0]).name} failed")
+    return r.stdout
+
+
+def lower(root, emitter, fn, types):
+    # Use the field order of the actual Pure declarations, never a source regex.
+    # Unqualified selectors are allowed only for a unique local field.
+    fields = {}
+    for k, (_, local, shape) in emitter.types.items():
+        if local and shape[0] == "struct":
+            for i, (field, _) in enumerate(shape[1]):
+                if field:
+                    fields[field] = None if field in fields else f"{emitter.typename(k)}-f{i}"
+    folder = root / "src/verification"
+    # Loop helpers are exposed as method_body0 / method_loop0. Require
+    # references to resolve to a unique declaration from this extraction.
+    executable = {}
+    for name in emitter.names.values():
+        stem = name.removeprefix("r-").replace("_", "-")
+        executable[stem] = None if stem in executable else name
+    request = {"fields": fields, "executable": executable, "fn": fn, "types": types}
+    for stage in ("model", "views", "proofs"):
+        file = folder / (stage + ".rs")
+        request[stage] = file.read_text() if file.exists() else ""
+    frontend = HERE / "frontend"
+    cmd = ["cargo", "run", "--quiet", "--locked", "--manifest-path", frontend / "Cargo.toml"]
+    return json.loads(run(cmd, frontend, stdin=json.dumps(request)))
+
+
+def verify(root, dest):
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / "verified.json").unlink(missing_ok=True)
+    for tool in (AENEAS, ANTT, CHARON, LIB / "native"):
+        need(tool.exists(), f"missing {tool}, run install.sh first")
+    need((root / "Cargo.toml").is_file(), "expected Cargo library")
+
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
+        work = Path(tmp)
+        source = work / "program.llbc"
+        env = dict(os.environ, CARGO_TARGET_DIR=str(dest / "build"))
+        for var in (
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+        ):
+            env.pop(var, None)
+        run(
+            [
+                CHARON,
+                "cargo",
+                "--start-from-attribute=antt::verify",
+                "--rustc-arg=--cfg=antt",
+                "--rustc-arg=-Zcrate-attr=feature(register_tool)",
+                "--rustc-arg=-Zcrate-attr=register_tool(antt)",
+                "--rustc-arg=-Funsafe-code",
+                "--rustc-arg=-Coverflow-checks=yes",
+                "--preset=aeneas",
+                "--sysroot",
+                "default",
+                "--no-dedup-serialized-ast",
+                "--dest-file",
+                source,
+                "--",
+                "--lib",
+                "--locked",
+            ],
+            root,
+            env,
+        )
+        j = json.loads(source.read_text())
+        need(not j["has_errors"], "Charon reported errors")
+        llbc = j["translated"]
+        fn = attributes(llbc["fun_decls"])
+        types = attributes(llbc["type_decls"], datatype=True)
+        print(f"Charon: {llbc['crate_name']}  {len(fn)} annotated functions", flush=True)
+        check_ownership(llbc, fn, types)
+        pure = work / "pure.json"
+        run(
+            [
+                AENEAS,
+                "-backend",
+                "lean",
+                "-eval-drops",
+                "-dest",
+                work,
+                "-emit-pure-json",
+                pure,
+                source,
+            ],
+            root,
+        )
+        emitter = Emitter(read_pure(pure, fn, types), fn)
+        authored = lower(root, emitter, fn, types)
+        emitter.attrs = authored["fn"]
+        types = authored["types"]
+        code = emitter.emit(types, authored["views"])
+        source.replace(dest / "program.llbc")
+        pure.replace(dest / "pure.json")
+    src = dest / "src"
+    src.mkdir(exist_ok=True)
+    imports = ""
+    if authored["model"]:
+        prelude = (HERE / "backend/Base.antt").read_text().split("\n\n", 1)[0]
+        (src / "Spec.antt").write_text(prelude + "\n\n" + authored["model"] + "\n")
+        imports = "pub mod Spec\nfrom checked.Spec use " + ", ".join(authored["exports"])
+    else:
+        (src / "Spec.antt").unlink(missing_ok=True)
+    need(
+        all(file.stem in {"Lib", "Spec"} for file in src.glob("*.antt")),
+        "stale modules, use a clean --out",
+    )
+    mounts = {
+        k: os.path.relpath(LIB / path, dest) for k, path in [("std", "."), ("native", "native")]
+    }
+    (dest / "antt-project.json").write_text(
+        json.dumps(
+            {"name": "checked", "src": "src", "mounts": mounts, "native-extensions": ["nat"]},
+            indent=2,
+        )
+    )
+    (src / "Lib.antt").write_text(
+        "\n\n".join(
+            [
+                imports,
+                code,
+                invariants(emitter, types),
+                authored["proofs"],
+                contracts(emitter, types),
+            ]
+        )
+        + "\n"
+    )
+    print(f"Aeneas: {len(emitter.names)} local definitions → {src / 'Lib.antt'}", flush=True)
+    log = run([ANTT, "check", "--no-cache", "src"], dest)
+    print(log.strip())
+    need(
+        "0 rejected, 0 with holes" in log and not re.search(r"[1-9]\d* with holes", log),
+        "incomplete AnTT check",
+    )
+    verified = [emitter.names[k] for k in fn]
+    (dest / "verified.json").write_text(json.dumps(verified, indent=2) + "\n")
+    print("Verified", ", ".join(verified))
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--crate", type=Path, default=Path.cwd())
+    cli.add_argument("--out", type=Path)
+    args = cli.parse_args(sys.argv[2:] if sys.argv[1:2] == ["antt"] else sys.argv[1:])
+    try:
+        verify(args.crate.resolve(), (args.out or args.crate / "target/antt").resolve())
+    except (IndexError, KeyError, TypeError, AttributeError) as ex:
+        sys.exit(f"Verification refused: unexpected compiler data ({ex})")
+    except (OSError, Unsupported, ValueError) as ex:
+        sys.exit(f"Verification refused: {ex}")

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Pure IR decoder tests
+        run: python3 tests/test_pure.py
+
+      - name: Format check (frontend)
+        run: cargo fmt --manifest-path frontend/Cargo.toml --check
+
+      - name: Clippy (frontend)
+        run: cargo clippy --locked --manifest-path frontend/Cargo.toml --all-targets -- -D warnings
+
+      - name: Frontend unit tests
+        run: cargo test --locked --manifest-path frontend/Cargo.toml
+
+      - name: Example crate tests (dispatch)
+        run: cargo test --locked --manifest-path examples/dispatch/rust/Cargo.toml
+
+      - name: Example crate tests (byterange)
+        run: cargo test --locked --manifest-path examples/byterange/rust/Cargo.toml
+
+      - name: Meter crate tests
+        run: cargo test --locked --manifest-path tests/meter/Cargo.toml
+
+      - name: Check Aeneas patch applies to pinned commit
+        run: |
+          tmp=$(mktemp -d)
+          git init -q "$tmp/aeneas"
+          git -C "$tmp/aeneas" fetch --depth 1 https://github.com/AeneasVerif/aeneas.git ab0f2177190919e93e9ad19ede397c239ab229eb
+          git -C "$tmp/aeneas" checkout --detach FETCH_HEAD
+          git -C "$tmp/aeneas" apply --check "$PWD/aeneas/export-pure-json.patch"
+          rm -rf "$tmp"

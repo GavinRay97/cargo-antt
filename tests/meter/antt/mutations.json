@@ -1,0 +1,15 @@
+[
+ ["overflow", "lib.rs", "a < u64::MAX", "a <= u64::MAX", "contract-r-increment"],
+ ["wrong specification", "lib.rs", "result == a + 1", "result == a + 2", "contract-r-increment"],
+ ["invariant", "lib.rs", "m.used += 1;", "m.used += 1; m.capacity = 0;", "contract-r-charge"],
+ ["early return", "lib.rs", "let moved = forward(token);", "if amount == 5 { return 0; } let moved = forward(token);", "linear ownership in process"],
+ ["forget", "lib.rs", "redeem(moved)", "std::mem::forget(moved); amount", "linear ownership in process"],
+ ["drop", "lib.rs", "redeem(moved)", "drop(moved); amount", "linear ownership in process"],
+ ["forgery", "lib.rs", "let token = issue(amount);", "let token = Permit { amount };", "unauthorized resource construction"],
+ ["copy", "lib.rs", "pub struct Permit", "#[derive(Copy, Clone)] pub struct Permit", "linear ownership"],
+ ["unmodeled call", "lib.rs", "a + 1\n", "a.rotate_left(1)\n", "no model for external call"],
+ ["raw string contract", "lib.rs", "result == a + 1", "\"result == a + 1\"", "embedded target code"],
+ ["unsupported field", "lib.rs", "value.used <= value.capacity", "value.used <= value.limit", "unknown or ambiguous record field"],
+ ["false induction base", "verification/proofs.rs", "concat(xs, []) == xs", "concat(xs, [0]) == xs", "append-empty"],
+ ["false induction step", "verification/proofs.rs", "get_elem(drop(i, xs), 0)", "get_elem(xs, 0)", "lookup-suffix"]
+]
